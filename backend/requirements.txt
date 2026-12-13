@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+sqlalchemy
+psycopg2-binary
+bcrypt==4.0.1
+PyJWT
+cryptography
+httpx
+python-dotenv
+pydantic[email]
+pytest

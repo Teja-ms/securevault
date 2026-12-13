@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SecureVault</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1c2330;--muted:#667085;--line:#dfe3ea;--accent:#2f5bea;--ok:#157f3b;--okbg:#e3f6ea;--warn:#9a5b00;--warnbg:#fff1d6;--bad:#b42318;--badbg:#fde4e1}
+@media (prefers-color-scheme:dark){:root{--bg:#12151c;--card:#1b202b;--ink:#e8ebf2;--muted:#9aa4b5;--line:#2b3242;--accent:#7a9bff;--ok:#6fdc97;--okbg:#14301f;--warn:#ffc86b;--warnbg:#3a2c0c;--bad:#ff8f84;--badbg:#401b17}}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+#app{max-width:860px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:0}h2{font-size:17px;margin:20px 0 8px}h3{margin:0 0 8px}
+.muted{color:var(--muted)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin:10px 0}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:8px}
+nav{display:flex;flex-wrap:wrap;gap:6px}
+button{font:inherit;padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.tab.on{border-color:var(--accent);color:var(--accent);font-weight:600}
+input,textarea{font:inherit;width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);margin:4px 0 10px}
+label{display:block;font-size:13px;color:var(--muted)}
+.auth{max-width:380px;margin:60px auto}
+.bar{display:flex;gap:8px}.bar input{margin:0}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.item-head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px}
+.badge{font-size:12px;padding:2px 8px;border-radius:99px;background:var(--line);color:var(--ink)}
+.s-strong,.ok{background:var(--okbg);color:var(--ok)}.s-medium,.warn{background:var(--warnbg);color:var(--warn)}.s-weak,.bad{background:var(--badbg);color:var(--bad)}
+code{background:var(--bg);padding:2px 6px;border-radius:6px;word-break:break-all}
+.score{text-align:center}.score .big{font-size:56px;font-weight:700;line-height:1}
+.score.ok .big{color:var(--ok)}.score.warn .big{color:var(--warn)}.score.bad .big{color:var(--bad)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;text-align:center}
+.stat b{display:block;font-size:22px}.stat span{font-size:12px;color:var(--muted)}
+.wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}
+tr.sus td{background:var(--badbg);color:var(--bad)}
+.banner{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);max-width:90%;padding:10px 16px;border-radius:10px;font-size:14px;z-index:9;box-shadow:0 4px 14px rgba(0,0,0,.25)}
+.banner[hidden]{display:none}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="banner" class="banner" hidden></div>
+<script>
+// ====== SETTINGS: after deploying, replace with your Render API URL (no trailing slash) ======
+const API_BASE = 'http://127.0.0.1:8000';
+// =============================================================================================
+
+const app = document.getElementById('app');
+const state = { tab: 'vault', q: '', editing: null, revealed: {} };
+let token = sessionStorage.getItem('sv_token');   // cleared when the tab closes
+let noteTimer;
+
+// Small helper to build DOM safely (text is never inserted as HTML)
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  kids.flat().forEach(c => { if (c != null && c !== false) e.append(c.nodeType ? c : document.createTextNode(c)); });
+  return e;
+}
+const badge = (t, c) => h('span', { class: 'badge ' + c }, t);
+
+function notify(msg, isError) {
+  const b = document.getElementById('banner');
+  b.textContent = msg;
+  b.className = 'banner ' + (isError ? 'bad' : 'ok');
+  b.hidden = false;
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => { b.hidden = true; }, 5000);
+}
+
+async function api(path, opts) {
+  const { method = 'GET', body } = opts || {};
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  let res;
+  try {
+    res = await fetch(API_BASE + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  } catch (e) {
+    throw new Error('Cannot reach the server. If it was idle, wait a minute and try again.');
+  }
+  if (res.status === 401 && token) { logout(true); throw new Error('Session expired. Please log in again.'); }
+  if (res.status === 204) return null;
+  let data = null;
+  try { data = await res.json(); } catch (e) { /* no body */ }
+  if (!res.ok) {
+    let d = data && data.detail;
+    if (Array.isArray(d)) d = d.map(x => x.msg).join('; ');
+    throw new Error(d || 'Request failed (' + res.status + ')');
+  }
+  return data;
+}
+
+async function logout(silent) {
+  if (token && !silent) { try { await api('/auth/logout', { method: 'POST' }); } catch (e) { /* ignore */ } }
+  token = null;
+  sessionStorage.removeItem('sv_token');
+  state.revealed = {}; state.editing = null; state.q = '';
+  render();
+  if (!silent) notify('Logged out.');
+}
+
+function render() { token ? renderApp() : renderAuth('login'); }
+
+// ---------- Login / Register ----------
+function renderAuth(mode) {
+  const email = h('input', { type: 'email', placeholder: 'Email', autocomplete: 'email', required: true });
+  const pw = h('input', { type: 'password', placeholder: 'Password (at least 8 characters)', required: true,
+    autocomplete: mode === 'login' ? 'current-password' : 'new-password' });
+  const btn = h('button', { class: 'primary', type: 'submit' }, mode === 'login' ? 'Log in' : 'Create account');
+  const form = h('form', { onsubmit: async ev => {
+    ev.preventDefault(); btn.disabled = true;
+    try {
+      if (mode === 'register') await api('/auth/register', { method: 'POST', body: { email: email.value, password: pw.value } });
+      const t = await api('/auth/login', { method: 'POST', body: { email: email.value, password: pw.value } });
+      token = t.access_token; sessionStorage.setItem('sv_token', token);
+      state.tab = 'vault'; render();
+    } catch (err) { notify(err.message, true); }
+    btn.disabled = false;
+  } }, email, pw, btn);
+  const switchLink = h('a', { href: '#', onclick: e => { e.preventDefault(); renderAuth(mode === 'login' ? 'register' : 'login'); } },
+    mode === 'login' ? 'Register' : 'Log in');
+  app.replaceChildren(h('div', { class: 'card auth' },
+    h('h1', null, 'SecureVault'),
+    h('p', { class: 'muted' }, 'Store passwords encrypted and see how healthy they are.'),
+    form,
+    h('p', { class: 'muted' }, mode === 'login' ? 'No account yet? ' : 'Already registered? ', switchLink)));
+}
+
+// ---------- App shell ----------
+function renderApp() {
+  const tabs = [['vault', 'Vault'], ['dashboard', 'Dashboard'], ['activity', 'Activity']];
+  const nav = h('nav', null,
+    tabs.map(([k, l]) => h('button', { class: 'tab' + (state.tab === k ? ' on' : ''),
+      onclick: () => { state.tab = k; state.editing = null; renderApp(); } }, l)),
+    h('button', { onclick: () => logout() }, 'Log out'));
+  const main = h('main', null, h('p', { class: 'muted' }, 'Loading...'));
+  app.replaceChildren(h('header', null, h('h1', null, 'SecureVault'), nav), main);
+  ({ vault: viewVault, dashboard: viewDashboard, activity: viewActivity })[state.tab](main);
+}
+const fail = (main, e) => { notify(e.message, true); main.replaceChildren(h('p', { class: 'muted' }, 'Could not load this page.')); };
+
+// ---------- Vault ----------
+async function viewVault(main) {
+  let items;
+  try { items = await api('/vault' + (state.q ? '?q=' + encodeURIComponent(state.q) : '')); } catch (e) { return fail(main, e); }
+  const search = h('input', { type: 'search', placeholder: 'Search by site (press Enter)', value: state.q,
+    onkeydown: e => { if (e.key === 'Enter') { state.q = e.target.value.trim(); renderApp(); } } });
+  const add = h('button', { class: 'primary', onclick: () => { state.editing = {}; renderApp(); } }, '+ Add');
+  main.replaceChildren(...[
+    h('div', { class: 'bar' }, search, add),
+    state.editing ? itemForm() : null,
+    items.length ? items.map(itemCard) : h('p', { class: 'muted' }, 'No items yet. Add your first credential.'),
+  ].flat().filter(Boolean));
+}
+
+function itemForm() {
+  const e = state.editing, f = {};
+  const field = (k, label, type) => { f[k] = h('input', { type, value: e[k] || '', autocomplete: 'off' }); return h('label', null, label, f[k]); };
+  const notes = h('textarea', { rows: 2 }, e.notes || '');
+  return h('form', { class: 'card', onsubmit: async ev => {
+    ev.preventDefault();
+    const body = { site: f.site.value.trim(), username: f.username.value.trim(), notes: notes.value };
+    if (!e.id || f.password.value !== e.origPassword) body.password = f.password.value;   // only send if changed
+    try {
+      if (e.id) await api('/vault/' + e.id, { method: 'PUT', body });
+      else await api('/vault', { method: 'POST', body });
+      notify(e.id ? 'Item updated.' : 'Item added.');
+      state.editing = null; renderApp();
+    } catch (err) { notify(err.message, true); }
+  } },
+    h('h3', null, e.id ? 'Edit item' : 'Add item'),
+    field('site', 'Site', 'text'), field('username', 'Username', 'text'), field('password', 'Password', 'password'),
+    h('label', null, 'Notes (optional)', notes),
+    h('div', { class: 'row' },
+      h('button', { class: 'primary', type: 'submit' }, 'Save'),
+      h('button', { type: 'button', onclick: () => { state.editing = null; renderApp(); } }, 'Cancel')));
+}
+
+function itemCard(it) {
+  const shown = state.revealed[it.id];
+  const flags = [badge(it.strength, 's-' + it.strength.toLowerCase())];
+  if (it.reused) flags.push(badge('Reused', 'warn'));
+  if (it.old) flags.push(badge('Old', 'warn'));
+  if (it.breach_count > 0) flags.push(badge('Breached (' + it.breach_count + ')', 'bad'));
+  else if (it.breach_count === 0) flags.push(badge('Not breached', 'ok'));
+
+  const run = fn => async () => { try { await fn(); } catch (e) { notify(e.message, true); } };
+  const reveal = () => api('/vault/' + it.id + '/reveal');
+
+  return h('div', { class: 'card' },
+    h('div', { class: 'item-head' }, h('div', null, h('b', null, it.site), ' ', h('span', { class: 'muted' }, it.username)), h('div', { class: 'row' }, flags)),
+    h('p', null, h('code', null, shown ? shown.password : '••••••••••'), shown && shown.notes ? h('span', { class: 'muted' }, '  Notes: ' + shown.notes) : null),
+    h('div', { class: 'row' },
+      h('button', { onclick: run(async () => {
+        if (shown) delete state.revealed[it.id]; else state.revealed[it.id] = await reveal();
+        renderApp();
+      }) }, shown ? 'Hide' : 'Show'),
+      h('button', { onclick: run(async () => {
+        const pw = shown ? shown.password : (await reveal()).password;
+        try { await navigator.clipboard.writeText(pw); notify('Password copied.'); }
+        catch (e) { notify('Copy is not available in this browser. Use Show instead.', true); }
+      }) }, 'Copy'),
+      h('button', { onclick: run(async () => {
+        const r = await api('/security/breach-check/' + it.id, { method: 'POST' });
+        notify(r.found ? 'Found in ' + r.count + ' known breaches. Change this password.' : 'Not found in known breaches.', r.found);
+        renderApp();
+      }) }, 'Check breach'),
+      h('button', { onclick: run(async () => {
+        const r = await reveal();
+        state.editing = { id: it.id, site: it.site, username: it.username, password: r.password, origPassword: r.password, notes: r.notes || '' };
+        renderApp();
+      }) }, 'Edit'),
+      h('button', { onclick: run(async () => {
+        if (!confirm('Delete "' + it.site + '"?')) return;
+        await api('/vault/' + it.id, { method: 'DELETE' });
+        delete state.revealed[it.id]; notify('Item deleted.'); renderApp();
+      }) }, 'Delete')));
+}
+
+// ---------- Dashboard ----------
+async function viewDashboard(main) {
+  let s;
+  try { s = await api('/security/summary'); } catch (e) { return fail(main, e); }
+  const cls = s.score >= 80 ? 'ok' : s.score >= 50 ? 'warn' : 'bad';
+  const stat = (n, l) => h('div', { class: 'stat' }, h('b', null, String(n)), h('span', null, l));
+  main.replaceChildren(...[
+    h('div', { class: 'card score ' + cls }, h('div', { class: 'big' }, String(s.score)), h('div', null, 'Security score (out of 100)')),
+    h('div', { class: 'stats' }, stat(s.total_items, 'Items'), stat(s.weak, 'Weak'), stat(s.reused, 'Reused'), stat(s.old, 'Old (90+ days)'), stat(s.breached, 'Breached')),
+    h('h2', null, 'Needs attention'),
+    s.needs_attention.length
+      ? s.needs_attention.map(a => h('div', { class: 'card row' }, h('b', null, a.site), a.reasons.map(r => badge(r, r === 'breached' ? 'bad' : 'warn'))))
+      : h('p', { class: 'muted' }, 'Nothing needs attention.'),
+    h('p', { class: 'muted' }, 'Tip: run "Check breach" on items in the Vault tab so breaches count towards your score.'),
+  ].flat());
+}
+
+// ---------- Activity ----------
+async function viewActivity(main) {
+  let ev;
+  try { ev = await api('/activity?limit=100'); } catch (e) { return fail(main, e); }
+  const names = { login_success: 'Login', login_failed: 'Failed login', logout: 'Logout', item_added: 'Item added',
+    item_edited: 'Item edited', item_deleted: 'Item deleted', breach_check: 'Breach check' };
+  const rows = ev.map(e => h('tr', { class: e.suspicious ? 'sus' : '' },
+    h('td', null, new Date(e.created_at + 'Z').toLocaleString()),
+    h('td', null, names[e.event_type] || e.event_type),
+    h('td', null, e.ip_address || '-'),
+    h('td', null, (e.device || '-').slice(0, 40)),
+    h('td', null, e.suspicious ? 'Suspicious' : '')));
+  main.replaceChildren(h('h2', null, 'Recent activity'),
+    ev.length ? h('div', { class: 'card wrap' }, h('table', null,
+      h('thead', null, h('tr', null, ['When', 'Event', 'IP address', 'Device', ''].map(t => h('th', null, t)))),
+      h('tbody', null, rows))) : h('p', { class: 'muted' }, 'No activity yet.'));
+}
+
+render();
+</script>
+</body>
+</html>
