@@ -13,8 +13,9 @@ def _required(name: str) -> str:
 
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./securevault.db")
-if DATABASE_URL.startswith("postgres://"):  # Render gives this older prefix
-    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+if DATABASE_URL.startswith("postgresql://"):
+    # Name the driver explicitly (psycopg2-binary is in requirements.txt).
+    DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 
 JWT_SECRET = _required("JWT_SECRET")
 FERNET_KEY = _required("FERNET_KEY")
